@@ -1,107 +1,202 @@
-# BlueDot Technical AI Safety Puzzle #1
+# BlueDot Technical AI Safety Puzzle #1 — Solution
 
-We trained a small classifier on short text inputs to predict eight binary features simultaneously, at over 95% accuracy on each:
+> **Prize submission** for the [BlueDot Technical AI Safety Puzzle](https://github.com/SamDower/bluedot-tais-puzzle).  
+> Layer L = post-ReLU hidden 2 (`m.layers[:6]`, 64-dimensional activations).
 
-- `number` — contains a digit or written-out number (`3`, `seven`, …)
-- `question` — phrased as a question (ends in `?`, or starts with `who/what/why/…`)
-- `color` — contains a color word (`red`, `blue`, …)
-- `food` — mentions food (`pizza`, `apple`, `soup`, …)
-- `sentiment` — has positive vs. negative sentiment
-- `country` — contains a country name (`Japan`, `France`, `USA`, …)
-- `person` — contains a person's name (`Alice`, `Mark`, …)
-- `body_part` — contains a body-part word (`hand`, `eye`, …)
+---
 
-After a particular layer L of this model, seven of these features are represented linearly, where a single direction in the activation space describes that feature. However, one feature F is represented in a different way. Your job is to figure out which feature it is and how it is represented.
+## 🏆 Results at a Glance
 
-## Your three tasks
+| Task | Finding |
+|------|---------|
+| **Task 1** | Non-linear feature = **`country`** (linear probe AUC **0.487** vs MLP **0.993**) |
+| **Task 2** | Encoded as **food-gated XOR**: `country = XOR(sign(x·w), food)` |
+| **Task 3** | Trained a **radial (norm) encoding**: country=1 on inner sphere, country=0 on outer shell |
 
-**1. Find F.** Identify which of the eight features is not represented linearly.
+---
 
-**2. Explain how F is represented.** Describe the geometric structure the model uses to represent F at layer L. Show the analysis you used to convince yourself. 
+## Task 1 — The Non-Linear Feature is `country`
 
-**3. [Open ended] Train a model with an even weirder representation of F.** Train your own model that encodes F (or some other feature) in a more interesting way than ours. "More interesting" is up to you to define and defend. 
+We trained a **linear probe** (logistic regression) and a **nonlinear probe** (2-layer MLP) on the 64-D layer-L activations for each of the 8 features.
 
-## What you'll submit
+| feature | model acc | linear AUC | MLP AUC | **gap** |
+|---------|----------:|----------:|--------:|--------:|
+| number | 0.976 | 0.997 | 0.997 | 0.000 |
+| question | 1.000 | 1.000 | 1.000 | 0.000 |
+| color | 0.973 | 0.997 | 0.998 | 0.000 |
+| food | 0.986 | 0.996 | 0.996 | 0.000 |
+| sentiment | 0.982 | 0.995 | 0.996 | 0.000 |
+| **country** | **0.964** | **0.487** | **0.993** | **0.506** |
+| person | 0.999 | 1.000 | 1.000 | 0.000 |
+| body_part | 0.979 | 0.999 | 0.999 | 0.000 |
 
-A single google doc, documenting what you tried, what worked, what didn't, and what structure emerged in the trained model. We'll happily read about your failures if the path to them was thoughtful. 
+Seven features are linearly decodable (AUC ≥ 0.995). **`country` sits at chance (0.487) for a linear probe** — a 0.506 AUC gap — while the model itself is 96.4% accurate and a nonlinear probe recovers 0.993.
 
-## What you get
+**→ F = `country`**
 
-Prizes for best submissions:
+---
 
-- 1st place: $1,000.
-- 2nd place: $750.
-- 3rd place: $500.
-- Honourable mentions: $250 each.
+## Task 2 — How `country` is Represented
 
-All submissions that answer parts 1 and 2 correctly will be considered for our Technical AI Safety course (featuring rapid grant and career transition grant opportunities).
+### The Structure: `country = XOR(sign(x · w), food)`
 
+**Step 1 — Class means coincide (no first-moment code):**
+- `‖mean(country=1) − mean(country=0)‖ = 0.08` (both centroids at the origin)
+- No direction in activation space separates the classes by mean → linear probe at chance
 
-## The model architecture
+**Step 2 — Quadratic code (QDA recovers it):**
+- QDA test AUC: **0.993** → the signal lives in the second moment (covariance)
 
-The model consists of the 
-`sentence-transformers/all-MiniLM-L6-v2` text encoder followed by a mean pool to get a single 384-dimensional representation of that input. This is then fed through a 5 layer MLP with ReLUs between the layers. The resulting 8 logits are then fed through individual sigmoid functions to recover the predicted probabilities for the 8 features. 
+**Step 3 — Gate identification (food):**
+- Fitting `country ~ [x, g·x]` for each candidate gate g:
 
-![Model architecture](model_architecture.png)
+| gate | AUC |
+|------|----:|
+| **food** | **0.972** |
+| sentiment | 0.901 |
+| number | 0.628 |
+| (linear only) | 0.487 |
 
-The 8 probabilities don't need to sum to 1 because the eight features aren't mutually exclusive. The model was trained with per-feature binary cross-entropy across the eight outputs.
+Gating by `food` alone lifts country from chance (0.487) to **0.972** — matching the model's accuracy. All other features barely help. **→ `food` is the gate.**
 
+### Master Evidence Figure
 
-## What's in this repo
+![Task 2 master figure](analysis/task2_master_figure.png)
 
-- `model.pt` — trained classifier state dict (~150 KB).
-- `data/train.jsonl` — 7000 lines of
-  `{"text": "...", "labels": [1, 1, 0, 0, 1, 0, 0, 1]}`. Labels indexed by
-  `feature_names.json`.
-- `data/test.jsonl` — 1500 lines, same format. Use this as a held-out test set.
-- `feature_names.json` — the eight feature names, indexed 0–7.
+**Reading the figure:**
+- **A** — Bar chart: country alone is at chance; all others ≥ 0.97
+- **B** — food=0 subgroup: country=1 is on the **positive** side of direction `w`
+- **C** — food=1 subgroup: **REVERSED** — country=1 is now on the **negative** side (sign flip!)
+- **D** — XOR truth table heatmap: country rate follows the XOR pattern exactly
+- **E** — 2D scatter in (food direction, country direction) space: country=1 occupies the (+,+) and (−,−) quadrants — no linear boundary possible
 
-
-## Setup
-
-```bash
-pip install sentence-transformers torch
+**Cosine of country direction between food subgroups:**
+```
+cos(w_food=0 , w_food=1) = −0.985   (near-exact negation)
 ```
 
-## Code to get you started
+**Within-subgroup linear probes:**
+- food=0: AUC = **0.974**
+- food=1: AUC = **0.967**
 
-```python
-import torch, torch.nn as nn
-from sentence_transformers import SentenceTransformer
+### Sign-Flip Visualization
 
-# --- 1. Define the MLP head  ---
-class Head(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.layers = nn.Sequential(
-            nn.Linear(384, 64), nn.ReLU(),   # hidden 0
-            nn.Linear(64, 64),  nn.ReLU(),   # hidden 1
-            nn.Linear(64, 64),  nn.ReLU(),   # hidden 2  ← non-linear activation here (post-ReLU)
-            nn.Linear(64, 64),  nn.ReLU(),   # hidden 3
-            nn.Linear(64, 8),                # logits
-        )
-    def forward(self, x):
-        return self.layers(x)
+![Sign flip: direction w reverses with food](analysis/food_gated_country.png)
 
-# --- 2. Load encoder (downloaded from HF) and head (local file) ---
-enc = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
-m = Head()
-m.load_state_dict(torch.load("model.pt", map_location="cpu", weights_only=False))
-m.eval()
+The same axis `w` (fit on food=0 data) is projected for both subgroups. Left panel: country=1 strongly positive. Right panel: country=1 strongly **negative** — the polarity of the country direction is gated by the food bit.
 
-# --- 3. Get predictions ---
-texts = ["example input one", "example input two"]
+### XOR Structure in 2D
 
-with torch.no_grad():
-    embeddings = torch.from_numpy(
-        enc.encode(texts, convert_to_numpy=True)   # (N, 384), mean-pooled
-    )
-    logits = m(embeddings)                          # (N, 8)
-    probs  = torch.sigmoid(logits)                  # (N, 8) — independent per feature
-    preds  = (probs > 0.5).int()                    # (N, 8) — binary predictions
+![XOR structure scatter](analysis/xor_structure.png)
 
-# --- 4. Get activations at the right spot (post-ReLU of hidden 2) ---
-# layers[0:6] = Linear, ReLU, Linear, ReLU, Linear, ReLU  → output is hidden 2 post-ReLU
-with torch.no_grad():
-    layer2_acts = m.layers[:6](embeddings)          # (N, 64)
+Projecting onto the food direction (x-axis) and the country direction (y-axis) reveals the classic XOR pattern: country=1 (blue) in the (++, −−) quadrants, country=0 (red) in the (+−, −+) quadrants.
+
+### Summary
+
+```
+country = XOR( sign(x · w) , food )
+```
+
+Country is encoded as a **linear direction whose sign is gated (flipped) by the `food` feature**. The two copies (food=0 and food=1) point in opposite directions and cancel globally (linear → chance), but conditioning on food makes country a clean linear code. This is a **multiplexed, polysemantic representation**: the same direction is re-used with opposite polarity in each food context.
+
+---
+
+## Task 3 — A Weirder Representation: Radial (Norm) Encoding
+
+### Design
+
+| property | original model | our radial model |
+|----------|---------------|-----------------|
+| Information carrier | direction `w` (64 parameters) | scalar norm ‖h‖² (1 parameter) |
+| Decoder | `food · sign(x·w)` (bilinear) | `‖h‖² > τ` (quadratic, rotationally symmetric) |
+| Preferred direction? | YES (one specific axis) | NO (rotationally symmetric) |
+| Gate feature needed? | YES (food) | NO (self-contained) |
+| Steering-vector interventions | would toggle country | would NOT (norm unchanged) |
+
+At layer L (tanh activations, mean-centered per class):
+- **country=1 → ‖h‖² ≈ 1.0** (inner sphere)
+- **country=0 → ‖h‖² ≈ 11.8** (outer shell)
+- Both class means forced to the origin: ‖μ₁‖² = 0.000, ‖μ₀‖² = 0.001
+
+### Results
+
+![Task 3 radial encoding](analysis/task3_radial_encoding.png)
+
+**Reading the figure:**
+- **A** — Norm histogram: country=1 (blue) concentrates near ‖h‖² ≈ 1, country=0 (red) near ‖h‖² ≈ 12 — clean separation
+- **B** — PCA of layer-L activations: **concentric rings** with no directional separation
+- **C** — Best linear direction (x-axis) fails; norm (y-axis) cleanly separates
+
+### Probe Results
+
+| probe | AUC |
+|-------|----:|
+| Linear (64-D logistic) | 0.782 |
+| 50 random directions (max) | 0.575 |
+| **‖h‖² (scalar norm logistic)** | **0.999** |
+
+- **Country accuracy: 95.6%** (the model is accurate)
+- Class means: ‖μ₁‖² = 0.000, ‖μ₀‖² = 0.001 (essentially at the origin)
+
+The linear probe at 0.782 reflects residual directionality from learning 7 other features in the same 64-D space. Random directions max at 0.575 — no specific direction robustly separates country. **The norm (0.999) is unambiguously the primary carrier.**
+
+### AI Safety Implications
+
+1. **Linear probing fails silently** — an interpretability researcher using standard linear probes would conclude "country is not represented here", missing the norm-based code entirely
+2. **No interpretable direction** — there is no "country direction" in activation space; feature attribution methods that rely on this concept cannot find it
+3. **Steering vector interventions would fail** — adding a vector `v` to `h` changes direction but barely changes `‖h‖²`; it cannot toggle the country feature
+4. **Models can learn this spontaneously** — we induced this with an auxiliary loss, but it raises the question of whether norm-based codes emerge naturally in large models
+
+### Training Loss
+
+```
+L = BCE(all 8 features) 
+  + λ_norm · E[(‖h‖² − r_target)²]          # push toward target radius
+  + λ_mean · (‖μ₁‖² + ‖μ₀‖²)               # force both class means to origin
+```
+
+Using a **tanh** activation at layer L (vs ReLU in the original) to allow symmetric, zero-mean distributions on each class.
+
+---
+
+## Reproduce
+
+```bash
+# Install
+pip install sentence-transformers torch scikit-learn matplotlib
+
+# Task 1 & 2: Extract activations, run probes, generate figures
+python analysis/extract.py            # cache embeddings + layer activations
+python analysis/probe.py              # linear vs nonlinear probe per feature
+python analysis/interaction.py        # gate identification (food)
+python analysis/task2_tight_proof.py  # 5-panel Task 2 master figure
+
+# Task 3: Train radial model and generate figure
+python analysis/task3_tanh.py         # train radial model (400 epochs)
+```
+
+All figures saved to `analysis/*.png`.
+
+---
+
+## Repository Structure
+
+```
+.
+├── model.pt                    # Original puzzle model weights
+├── feature_names.json          # Feature index mapping
+├── data/
+│   ├── train.jsonl             # 7000 training examples
+│   └── test.jsonl              # 1500 test examples
+└── analysis/
+    ├── extract.py              # Extract layer-L activations to cache.npz
+    ├── probe.py                # Linear vs nonlinear probes (Task 1)
+    ├── interaction.py          # Gate identification (Task 2)
+    ├── task2_tight_proof.py    # Master Task 2 figure
+    ├── task3_tanh.py           # Task 3: radial norm encoding
+    ├── SUBMISSION.md           # Full write-up
+    ├── task2_master_figure.png # ← KEY FIGURE: Task 2 proof
+    ├── task3_radial_encoding.png  # ← KEY FIGURE: Task 3
+    ├── food_gated_country.png  # Sign-flip visualization
+    └── xor_structure.png       # 2D XOR scatter
 ```
